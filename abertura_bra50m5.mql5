@@ -1,0 +1,123 @@
+//+------------------------------------------------------------------+
+//|                                abertura_bra50_v22_corrigido.mq5  |
+//+------------------------------------------------------------------+
+#property copyright "Manoel - Abertura Bra50 v2.2"
+#property version   "2.20"
+#property strict
+#include <Trade\Trade.mqh>
+CTrade trade;
+
+input double   Lote          = 1.0;
+input int      GainPontos    = 600;
+input int      StopPontos    = 300;
+input int      CorpoMinimo   = 300;
+input double   PercentualMin = 70.0;
+input int      Magic         = 505050;
+input string   Simbolo       = "Bra50Feb27";
+
+datetime horaQueLigou = 0;
+datetime ultimoCandleAnalisado = 0;
+int tradesHoje = 0;
+bool emPosicao = false;
+bool diaEncerrado = false;
+int ultimoDia = -1;
+
+int OnInit()
+{
+   horaQueLigou = TimeCurrent();
+   MqlDateTime t; TimeToStruct(horaQueLigou, t);
+   ultimoDia = t.day;
+   Print("ABERTURA v2.2: Ligado dia ", t.day, "/", t.mon, " as ", t.hour, ":", t.min, " - Esperando 1º candle fechar depois que ligou");
+   return(INIT_SUCCEEDED);
+}
+
+void OnTick()
+{
+   MqlDateTime t;
+   TimeToStruct(TimeCurrent(), t);
+   if(t.day_of_week == 0 || t.day_of_week == 6) return;
+
+   // --- CORREÇÃO: Zera tudo quando vira o dia ---
+   if(t.day != ultimoDia)
+   {
+      ultimoDia = t.day;
+      tradesHoje = 0;
+      diaEncerrado = false;
+      emPosicao = false;
+      ultimoCandleAnalisado = 0;
+      horaQueLigou = TimeCurrent(); // No testador, considera que "ligou" no começo do novo dia
+      Print("ABERTURA v2.2: NOVO DIA ", t.day, "/", t.mon, " - Zerei contador, pronto pra 2 trades de hoje");
+   }
+
+   if(diaEncerrado) return;
+   if(PositionSelect(Simbolo)) { emPosicao = true; return; }
+
+   if(emPosicao && !PositionSelect(Simbolo))
+   {
+      emPosicao = false;
+      HistorySelect(horaQueLigou, TimeCurrent());
+      double ultimoLucro = 0;
+      for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+      {
+         ulong d = HistoryDealGetTicket(i);
+         if(d == 0) continue;
+         if(HistoryDealGetString(d, DEAL_SYMBOL) != Simbolo) continue;
+         if(HistoryDealGetInteger(d, DEAL_MAGIC) != Magic) continue;
+         if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_OUT)
+         { ultimoLucro = HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION); break; }
+      }
+      Print("Operacao ", tradesHoje, " fechou com: ", ultimoLucro);
+      if(ultimoLucro > 0) { Print("GAIN! Dia encerrado."); diaEncerrado = true; return; }
+      else {
+         if(tradesHoje >= 2) { Print("2º LOSS. Dia encerrado."); diaEncerrado = true; return; }
+         Print("1º LOSS. Esperando 2ª tentativa.");
+         ultimoCandleAnalisado = 0;
+         return;
+      }
+   }
+
+   if(tradesHoje >= 2) { diaEncerrado = true; return; }
+
+   datetime tempoCandle1 = iTime(Simbolo, PERIOD_M5, 1);
+   if(tempoCandle1 <= horaQueLigou) return;
+   if(tempoCandle1 == ultimoCandleAnalisado) return;
+
+   double open1 = iOpen(Simbolo, PERIOD_M5, 1);
+   double close1 = iClose(Simbolo, PERIOD_M5, 1);
+   double high1 = iHigh(Simbolo, PERIOD_M5, 1);
+   double low1 = iLow(Simbolo, PERIOD_M5, 1);
+   if(open1 == 0) return;
+
+   double corpo = MathAbs(close1 - open1);
+   double range = high1 - low1;
+   if(range == 0) return;
+   double percentual = (corpo / range) * 100.0;
+   Print("Analisando candle | Corpo ", corpo, " | ", percentual, "% | Trade nº ", tradesHoje + 1);
+
+   if(corpo < CorpoMinimo) { Print("PULOU - Corpo pequeno"); ultimoCandleAnalisado = tempoCandle1; return; }
+   if(percentual < PercentualMin) { Print("PULOU - Percentual pequeno"); ultimoCandleAnalisado = tempoCandle1; return; }
+
+   long stopLevel = SymbolInfoInteger(Simbolo, SYMBOL_TRADE_STOPS_LEVEL);
+   int slFinal = (int)MathMax(StopPontos, stopLevel + 10);
+   int tpFinal = (int)MathMax(GainPontos, stopLevel + 10);
+
+   double ask = SymbolInfoDouble(Simbolo, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(Simbolo, SYMBOL_BID);
+   double preco=0, sl=0, tp=0;
+   trade.SetExpertMagicNumber(Magic);
+   bool abriu = false;
+
+   if(close1 > open1)
+   {
+      preco = ask; sl = preco - slFinal; tp = preco + tpFinal;
+      abriu = trade.Buy(Lote, Simbolo, preco, sl, tp, "abertura v2 buy");
+   }
+   else if(close1 < open1)
+   {
+      preco = bid; sl = preco + slFinal; tp = preco - tpFinal;
+      abriu = trade.Sell(Lote, Simbolo, preco, sl, tp, "abertura v2 sell");
+   }
+
+   if(abriu) { tradesHoje++; emPosicao = true; ultimoCandleAnalisado = tempoCandle1; Print("ENTROU! Trade ", tradesHoje); }
+   else { Print("FALHOU! Erro: ", GetLastError(), " Retcode: ", trade.ResultRetcode()); ultimoCandleAnalisado = tempoCandle1; }
+}
